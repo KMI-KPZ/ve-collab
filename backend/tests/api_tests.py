@@ -35,8 +35,10 @@ from model import (
 from resources.elasticsearch_integration import ElasticsearchConnector
 from resources.network.acl import ACL
 from resources.network.chat import Chat
+from resources.network.post import Posts
 from resources.network.profile import Profiles
 from resources.network.space_files import SpaceFiles
+from resources.network.teacher_profile_assessment import TEACHER_PROFILE_QUESTIONS
 import util
 
 # load environment variables
@@ -60,6 +62,7 @@ INSUFFICIENT_PERMISSION_ERROR = "insufficient_permission"
 UNRECOGNIZABLE_KEY_ERROR = "unrecognizable_key_in_http_body"
 NON_BOOL_VALUE_ERROR = "value_not_bool_in_http_body"
 SPACE_DOESNT_EXIST_ERROR = "space_doesnt_exist"
+INVALID_NAME_ERROR = "invalid_name"
 POST_DOESNT_EXIST_ERROR = "post_doesnt_exist"
 COMMENT_DOESNT_EXIST_ERROR = "comment_doesnt_exist"
 USER_NOT_AUTHOR_ERROR = "user_not_author"
@@ -5761,6 +5764,107 @@ class SpaceHandlerTest(BaseApiTestCase):
         db_state2 = self.db.spaces.find_one({"_id": self.test_space_id})
         self.assertEqual(db_state2["space_description"], request_json2["description"])
 
+    def test_post_space_information_name(self):
+        """
+        expect: successfully rename the space (without surrounding whitespace),
+        while the description stays as it is
+        """
+
+        # switch to user mode
+        options.test_admin = False
+        options.test_user = True
+
+        self.db.spaces.update_one(
+            {"_id": self.test_space_id}, {"$push": {"admins": CURRENT_USER.username}}
+        )
+        space = self.db.spaces.find_one({"_id": self.test_space_id})
+
+        self.base_checks(
+            "POST",
+            "/spaceadministration/space_information?id={}".format(
+                str(self.test_space_id)
+            ),
+            True,
+            200,
+            body={"name": "  renamed_space  "},
+        )
+
+        db_state = self.db.spaces.find_one({"_id": self.test_space_id})
+        self.assertEqual(db_state["name"], "renamed_space")
+        self.assertEqual(
+            db_state.get("space_description"), space.get("space_description")
+        )
+
+    def test_post_space_information_clear_description(self):
+        """
+        expect: an empty description clears the description of the space
+        """
+
+        self.base_checks(
+            "POST",
+            "/spaceadministration/space_information?id={}".format(
+                str(self.test_space_id)
+            ),
+            True,
+            200,
+            body={"description": ""},
+        )
+
+        db_state = self.db.spaces.find_one({"_id": self.test_space_id})
+        self.assertEqual(db_state["space_description"], "")
+
+    def test_post_space_information_error_invalid_name(self):
+        """
+        expect: fail message because the name is empty or no string,
+        nothing is updated
+        """
+
+        space = self.db.spaces.find_one({"_id": self.test_space_id})
+
+        for name in ["", "   ", 42]:
+            response = self.base_checks(
+                "POST",
+                "/spaceadministration/space_information?id={}".format(
+                    str(self.test_space_id)
+                ),
+                False,
+                400,
+                body={"name": name, "description": "updated_space_description"},
+            )
+            self.assertEqual(response["reason"], INVALID_NAME_ERROR)
+
+        db_state = self.db.spaces.find_one({"_id": self.test_space_id})
+        self.assertEqual(db_state["name"], space["name"])
+        self.assertEqual(
+            db_state.get("space_description"), space.get("space_description")
+        )
+
+    def test_post_space_information_name_error_insufficient_permission(self):
+        """
+        expect: fail message because user is neither global admin nor space admin,
+        the name stays as it is
+        """
+
+        # switch to user mode
+        options.test_admin = False
+        options.test_user = True
+
+        space = self.db.spaces.find_one({"_id": self.test_space_id})
+
+        response = self.base_checks(
+            "POST",
+            "/spaceadministration/space_information?id={}".format(
+                str(self.test_space_id)
+            ),
+            False,
+            403,
+            body={"name": "renamed_space"},
+        )
+        self.assertEqual(response["reason"], INSUFFICIENT_PERMISSION_ERROR)
+
+        db_state = self.db.spaces.find_one({"_id": self.test_space_id})
+        self.assertEqual(db_state["name"], space["name"])
+
     def test_post_space_information_error_space_doesnt_exist(self):
         """
         expect: fail message because space doesnt exist
@@ -7561,6 +7665,157 @@ class GroupSuggestionsHandlerTest(BaseApiTestCase):
         response = self.base_checks("GET", "/group_suggestions", True, 200)
 
         self.assertEqual(response["suggestions"], [])
+
+
+class TeacherProfileAssessmentHandlerTest(BaseApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+
+        self.answers = {
+            question_id: 3
+            for questions in TEACHER_PROFILE_QUESTIONS.values()
+            for question_id in questions
+        }
+
+    def tearDown(self) -> None:
+        self.db.teacher_profile_assessments.delete_many({})
+        options.test_user = False
+        super().tearDown()
+
+    def test_get_assessment_none(self):
+        """
+        expect: no assessment present
+        """
+
+        self.db.teacher_profile_assessments.insert_one(
+            {
+                "username": "someone_else",
+                "answers": self.answers,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        )
+
+        response = self.base_checks("GET", "/teacher_profile_assessment", True, 200)
+
+        self.assertIsNone(response["assessment"])
+
+    def test_post_and_get_assessment(self):
+        """
+        expect: the saved answers are returned (without the username)
+        """
+
+        response = self.base_checks(
+            "POST",
+            "/teacher_profile_assessment",
+            True,
+            200,
+            body={"answers": self.answers},
+        )
+        self.assertEqual(response["assessment"]["answers"], self.answers)
+        self.assertIn("updated_at", response["assessment"])
+
+        response = self.base_checks("GET", "/teacher_profile_assessment", True, 200)
+        self.assertEqual(response["assessment"]["answers"], self.answers)
+        self.assertNotIn("username", response["assessment"])
+
+    def test_post_assessment_user(self):
+        """
+        expect: the assessment is saved for the user
+        """
+
+        # explicitely switch to user mode for this test
+        options.test_admin = False
+        options.test_user = True
+
+        self.base_checks(
+            "POST",
+            "/teacher_profile_assessment",
+            True,
+            200,
+            body={"answers": self.answers},
+        )
+
+        stored = list(self.db.teacher_profile_assessments.find())
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["username"], CURRENT_USER.username)
+
+    def test_post_assessment_replaces_previous(self):
+        """
+        expect: a new assessment replaces the previous one
+        """
+
+        self.base_checks(
+            "POST",
+            "/teacher_profile_assessment",
+            True,
+            200,
+            body={"answers": self.answers},
+        )
+        changed_answers = self.answers | {"advise_others": 5}
+        self.base_checks(
+            "POST",
+            "/teacher_profile_assessment",
+            True,
+            200,
+            body={"answers": changed_answers},
+        )
+
+        stored = list(self.db.teacher_profile_assessments.find())
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["answers"], changed_answers)
+
+    def test_post_assessment_error_no_json(self):
+        """
+        expect: fail message because the http body is no valid json
+        """
+
+        response = self.base_checks(
+            "POST", "/teacher_profile_assessment", False, 400, body="no json"
+        )
+        self.assertEqual(response["reason"], JSON_PARSING_ERROR)
+
+    def test_post_assessment_error_missing_answers(self):
+        """
+        expect: fail message because the http body misses the answers
+        """
+
+        response = self.base_checks(
+            "POST", "/teacher_profile_assessment", False, 400, body={}
+        )
+        self.assertEqual(
+            response["reason"], MISSING_KEY_HTTP_BODY_ERROR_SLUG + "answers"
+        )
+
+    def test_post_assessment_error_invalid_answers(self):
+        """
+        expect: fail message and nothing saved, if a question is unanswered or
+        unknown or an answer is no likert value
+        """
+
+        incomplete = dict(self.answers)
+        del incomplete["advise_others"]
+        invalid_answers = [
+            incomplete,
+            self.answers | {"unknown_question": 3},
+            self.answers | {"advise_others": 0},
+            self.answers | {"advise_others": 6},
+            self.answers | {"advise_others": "3"},
+            self.answers | {"advise_others": 3.5},
+            self.answers | {"advise_others": True},
+            list(self.answers.values()),
+        ]
+
+        for answers in invalid_answers:
+            response = self.base_checks(
+                "POST",
+                "/teacher_profile_assessment",
+                False,
+                400,
+                body={"answers": answers},
+            )
+            self.assertEqual(response["reason"], "invalid_assessment_answers")
+
+        self.assertEqual(self.db.teacher_profile_assessments.count_documents({}), 0)
 
 
 class SpaceFilesHandlerTest(BaseApiTestCase):
@@ -9393,9 +9648,13 @@ class TimelineHandlerTest(BaseApiTestCase):
         # expect the author to be enhanced with the correct profile picture
         self.assert_author_enhanced(response["posts"])
 
+    def suggested_ids(self, posts: List[dict]) -> List[ObjectId]:
+        return [ObjectId(post["_id"]) for post in posts if post.get("suggested")]
+
     def test_get_personal_timeline_not_following_not_space_member(self):
         """
-        expect: only 2 posts (own ones)
+        expect: only the post outside of the space from the other user, suggested
+        to fill the timeline, since the own posts are left out
         """
 
         # pull user from space
@@ -9412,40 +9671,32 @@ class TimelineHandlerTest(BaseApiTestCase):
         response = self.base_checks("GET", "/timeline/you", True, 200)
         self.assertIn("posts", response)
 
-        # expect only the posts in spaces to be in the response
-        self.assertEqual(len(response["posts"]), 2)
+        ids = [ObjectId(post["_id"]) for post in response["posts"]]
+        self.assertEqual(ids, [self.post_oids[3]])
+        self.assertEqual(self.suggested_ids(response["posts"]), [self.post_oids[3]])
 
         # expect the author to be enhanced with the correct profile picture
         self.assert_author_enhanced(response["posts"])
-
-        # expect only my own posts
-        for post in response["posts"]:
-            self.assertEqual(CURRENT_ADMIN.username, post["author"]["username"])
 
     def test_get_personal_timeline_not_following_space_member(self):
         """
-        expect: 3 posts (own ones and the one in space from other user)
+        expect: the post in the space from the other user, and his post outside of
+        the space suggested to fill the timeline
         """
 
         response = self.base_checks("GET", "/timeline/you", True, 200)
         self.assertIn("posts", response)
 
-        # expect only the posts in spaces to be in the response
-        self.assertEqual(len(response["posts"]), 3)
+        ids = [ObjectId(post["_id"]) for post in response["posts"]]
+        self.assertCountEqual(ids, [self.post_oids[2], self.post_oids[3]])
+        self.assertEqual(self.suggested_ids(response["posts"]), [self.post_oids[3]])
 
         # expect the author to be enhanced with the correct profile picture
         self.assert_author_enhanced(response["posts"])
 
-        # expect only my own posts and the one from the other user that is in space
-        ids = [ObjectId(post["_id"]) for post in response["posts"]]
-        self.assertEqual(
-            sorted(ids),
-            sorted([self.post_oids[0], self.post_oids[1], self.post_oids[2]]),
-        )
-
     def test_get_personal_timeline_following_not_space_member(self):
         """
-        expect: 3 posts (own ones and the one not in space from other user)
+        expect: only the post outside of the space from the followed user
         """
 
         # follow other user
@@ -9468,22 +9719,16 @@ class TimelineHandlerTest(BaseApiTestCase):
         response = self.base_checks("GET", "/timeline/you", True, 200)
         self.assertIn("posts", response)
 
-        # expect only the posts in spaces to be in the response
-        self.assertEqual(len(response["posts"]), 3)
+        ids = [ObjectId(post["_id"]) for post in response["posts"]]
+        self.assertEqual(ids, [self.post_oids[3]])
+        self.assertEqual(self.suggested_ids(response["posts"]), [])
 
         # expect the author to be enhanced with the correct profile picture
         self.assert_author_enhanced(response["posts"])
 
-        # expect only my own posts and the one from the other user that is in space
-        ids = [ObjectId(post["_id"]) for post in response["posts"]]
-        self.assertEqual(
-            sorted(ids),
-            sorted([self.post_oids[0], self.post_oids[1], self.post_oids[3]]),
-        )
-
     def test_get_personal_timeline_follow_space_member(self):
         """
-        expect: all 4 posts
+        expect: both posts of the other user, but not the own ones
         """
 
         # follow other user
@@ -9495,11 +9740,27 @@ class TimelineHandlerTest(BaseApiTestCase):
         response = self.base_checks("GET", "/timeline/you", True, 200)
         self.assertIn("posts", response)
 
-        # expect only the posts in spaces to be in the response
-        self.assertEqual(len(response["posts"]), 4)
+        ids = [ObjectId(post["_id"]) for post in response["posts"]]
+        self.assertCountEqual(ids, [self.post_oids[2], self.post_oids[3]])
+        self.assertEqual(self.suggested_ids(response["posts"]), [])
 
         # expect the author to be enhanced with the correct profile picture
         self.assert_author_enhanced(response["posts"])
+
+    def test_get_personal_timeline_excluded_from_matching(self):
+        """
+        expect: no suggested posts of users that excluded themselves from matching
+        """
+
+        self.db.profiles.update_one(
+            {"username": CURRENT_USER.username},
+            {"$set": {"excluded_from_matching": True}},
+        )
+
+        response = self.base_checks("GET", "/timeline/you", True, 200)
+
+        ids = [ObjectId(post["_id"]) for post in response["posts"]]
+        self.assertEqual(ids, [self.post_oids[2]])
 
     def test_get_new_posts(self):
         """
@@ -15046,6 +15307,15 @@ class DataDownloadHandlerTest(BaseApiTestCase):
             }
         )
 
+        # teacher profile assessment
+        self.db.teacher_profile_assessments.insert_one(
+            {
+                "username": CURRENT_ADMIN.username,
+                "answers": {"advise_others": 4},
+                "updated_at": datetime.now(timezone.utc),
+            }
+        )
+
     def tearDown(self) -> None:
         # cleanup created collections
         self.db.chatrooms.delete_many({})
@@ -15056,6 +15326,7 @@ class DataDownloadHandlerTest(BaseApiTestCase):
         self.db.invitations.delete_many({})
         self.db.mail_invitations.delete_many({})
         self.db.reports.delete_many({})
+        self.db.teacher_profile_assessments.delete_many({})
         return super().tearDown()
 
     def test_get_userdata(self):
@@ -15069,6 +15340,7 @@ class DataDownloadHandlerTest(BaseApiTestCase):
         for key in [
             "user_data",
             "profile_data",
+            "teacher_profile_assessment",
             "chatrooms",
             "notifications",
             "posts",
@@ -15086,3 +15358,7 @@ class DataDownloadHandlerTest(BaseApiTestCase):
         self.assertIsInstance(response["data"]["notifications"], list)
         self.assertIsInstance(response["data"]["posts"], list)
         self.assertIsInstance(response["data"]["spaces"], list)
+        self.assertEqual(
+            response["data"]["teacher_profile_assessment"]["answers"],
+            {"advise_others": 4},
+        )

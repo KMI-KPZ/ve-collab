@@ -35,7 +35,10 @@ export default function GroupHeader({ userIsAdmin }: Props) {
     const [toggleJoinable, setToggleJoinable] = useState(true);
     const [toggleInvisible, setToggleInvisible] = useState(true);
     const [groupPicFile, setGroupPicFile] = useState('');
+    const [updatedName, setUpdatedName] = useState('');
     const [updatedDescription, setUpdatedDescription] = useState('');
+    const [savingInformation, setSavingInformation] = useState(false);
+    const [savingInformationFailed, setSavingInformationFailed] = useState(false);
     const [invitedUser, setInvitedUser] = useState<{ label: string; value: string }>({
         label: '',
         value: '',
@@ -81,7 +84,9 @@ export default function GroupHeader({ userIsAdmin }: Props) {
 
     const handleOpenEditDialog = () => {
         setIsEditDialogOpen(true);
+        setUpdatedName(group.name);
         setUpdatedDescription(group.space_description);
+        setSavingInformationFailed(false);
     };
 
     const handleCloseEditDialog = () => {
@@ -138,16 +143,23 @@ export default function GroupHeader({ userIsAdmin }: Props) {
         };
     };
 
-    const handleUpdateDescription = () => {
-        fetchPOST(
+    const handleUpdateInformation = async () => {
+        setSavingInformation(true);
+        setSavingInformationFailed(false);
+        const response = await fetchPOST(
             `/spaceadministration/space_information?id=${group._id}`,
             {
+                name: updatedName.trim(),
                 description: updatedDescription,
             },
             session?.accessToken
-        ).then((data) => {
-            mutate();
-        });
+        );
+        if (response.success) {
+            await mutate();
+        } else {
+            setSavingInformationFailed(true);
+        }
+        setSavingInformation(false);
     };
 
     const toggleVisibility = () => {
@@ -320,10 +332,14 @@ export default function GroupHeader({ userIsAdmin }: Props) {
             ) : (
                 <>
                     <div className={'flex flex-wrap justify-between'}>
-                        <div className="flex flex-nowrap">
+                        {/* on small screens: name below the picture, picture smaller, long
+                        name breaks. next to the picture, 
+                        on medium screens: name below the banner next to the picture, 
+                        so a long one grows downwards instead of into the banner*/}
+                        <div className="flex min-w-0 flex-col sm:flex-row">
                             <div
                                 className={
-                                    'flex-none mr-8 rounded-full overflow-hidden border-4 border-white shadow-sm w-[180px] h-[180px]'
+                                    'flex-none sm:mr-8 rounded-full overflow-hidden border-4 border-white shadow-sm w-30 h-30 sm:w-45 sm:h-45'
                                 }
                             >
                                 <AuthenticatedImage
@@ -333,11 +349,23 @@ export default function GroupHeader({ userIsAdmin }: Props) {
                                     height={180}
                                 />
                             </div>
-                            <div className={'flex grow items-center mt-6 text-slate-900 font-bold'}>
-                                <div className={'text-4xl pr-6'}>{group.name}</div>
+                            <div
+                                className={
+                                    'flex grow min-w-0 items-center mt-4 sm:mt-16 sm:min-h-19 sm:self-start text-slate-900 font-bold'
+                                }
+                            >
+                                <div className={'min-w-0 text-2xl sm:text-4xl pr-6 wrap-anywhere'}>
+                                    {group.name}
+                                </div>
                             </div>
                         </div>
-                        <div className={'flex items-center mt-6'}>
+                        {/* the dropdown opens to the left, so it stays on the right even
+                        when it wraps below a long name, otherwise it opens off the screen */}
+                        <div
+                            className={`flex items-center mt-2 sm:mt-6 ${
+                                userIsAdmin() ? '' : 'ml-auto'
+                            }`}
+                        >
                             <div className="mt-2 min-h-[2rem]">
                                 {userIsAdmin() ? (
                                     <ButtonSecondary
@@ -360,7 +388,10 @@ export default function GroupHeader({ userIsAdmin }: Props) {
                     >
                         <div className="w-full h-full min-h-[60vh] min-w-[50vw]">
                             <VerticalTabs>
-                                <div tabid="pic_description" tabname={t('pic_and_description')}>
+                                <div
+                                    tabid="pic_description"
+                                    tabname={t('name_pic_and_description')}
+                                >
                                     <div className="flex">
                                         <div className="flex justify-center mx-6">
                                             <div className="">
@@ -421,6 +452,22 @@ export default function GroupHeader({ userIsAdmin }: Props) {
                                                         'mb-1 font-bold text-slate-900 text-lg'
                                                     }
                                                 >
+                                                    {t('common:name')}
+                                                </div>
+                                                <input
+                                                    type="text"
+                                                    className={
+                                                        'w-full mb-4 border border-[#cccccc] rounded-md px-2 py-1.5'
+                                                    }
+                                                    placeholder={t('new_group_name_placeholder')}
+                                                    value={updatedName}
+                                                    onChange={(e) => setUpdatedName(e.target.value)}
+                                                />
+                                                <div
+                                                    className={
+                                                        'mb-1 font-bold text-slate-900 text-lg'
+                                                    }
+                                                >
                                                     {t('description')}
                                                 </div>
                                                 <textarea
@@ -435,9 +482,17 @@ export default function GroupHeader({ userIsAdmin }: Props) {
                                                     }
                                                 ></textarea>
                                                 <ButtonPrimary
-                                                    onClick={() => handleUpdateDescription()}
+                                                    onClick={() => handleUpdateInformation()}
                                                     label={t('common:save')}
+                                                    disabled={
+                                                        !updatedName.trim() || savingInformation
+                                                    }
                                                 />
+                                                {savingInformationFailed && (
+                                                    <p className="mt-2 text-red-700">
+                                                        {t('group_action_error')}
+                                                    </p>
+                                                )}
                                             </div>
                                         </div>
                                     </div>

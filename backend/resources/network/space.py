@@ -24,6 +24,7 @@ from resources.elasticsearch_integration import ElasticsearchConnector
 from resources.network.profile import Profiles
 from resources.network.profile_option_labels import PROFILE_OPTION_LABELS_DE
 from resources.network.space_files import SpaceFiles
+from resources.planner.ve_plan import VEPlanResource
 from model import Space
 import util
 
@@ -542,6 +543,34 @@ class Spaces:
             space_id, elasticsearch_collection, update_result
         )
 
+    def set_space_name(
+        self,
+        space_id: str | ObjectId,
+        name: str,
+        elasticsearch_collection: str = "spaces",
+    ) -> None:
+        """
+        rename the space.
+        :param space_id: the space to rename
+        :param name: the new name of the space
+        """
+
+        space_id = util.parse_object_id(space_id)
+
+        update_result = self.db.spaces.find_one_and_update(
+            {"_id": space_id},
+            {"$set": {"name": name}},
+            return_document=ReturnDocument.AFTER,
+        )
+
+        # the filter didnt match any document, so the space doesnt exist
+        if update_result is None:
+            raise SpaceDoesntExistError()
+
+        ElasticsearchConnector().on_update(
+            space_id, elasticsearch_collection, update_result
+        )
+
     def invite_user(self, space_id: str | ObjectId, username: str) -> None:
         """
         invite a user into the give space, i.e. add him to the invites list
@@ -976,12 +1005,7 @@ class Spaces:
 
         username = profile["username"]
         network = set(profile["follows"])
-        for plan in self.db.plans.find(
-            {"$or": [{"author": username}, {"partners": username}]},
-            projection={"author": True, "partners": True},
-        ):
-            network.add(plan["author"])
-            network.update(plan["partners"])
+        network.update(VEPlanResource(self.db).get_ve_partners(username))
         network.discard(username)
 
         return {
