@@ -329,3 +329,25 @@ dev
 
 #### letzte Änderung
 13.11.26 09:37
+
+---
+
+#### Kurzfassung
+db.methods neu (Methoden aus dem Backend statt aus Payload), db.methods.votes neu
+
+#### branch
+dev
+
+#### Beschreibung
+- Die Methoden der Methodenseite liefert das Backend statt des Payload CMS aus (`GET /methods`, `GET /methods/<id>`, ohne Login). Ihr Inhalt wird in `assets/default_methods.json` gepflegt und bei jedem Start des Backends in die Collection `methods` gemergt (`Methods.merge_from_json()`). Die Schlüssel des Inhalts entsprechen exakt denen der JSON.
+  - Abgleich in zwei Schritten: zuerst über die `_id`, danach über den Titel (ohne Groß-/Kleinschreibung und überzählige Leerzeichen) unter den Methoden, die nicht schon über die `_id` zugeordnet wurden.
+  - Für den Inhalt hat die JSON Vorrang: geänderte Schlüssel werden gesetzt, in der JSON fehlende entfernt. `_id`, `votes`, `deleted`, `vote_count` und `average_stars` werden nie aus der JSON übernommen, auch wenn sie dort stehen.
+  - Neue Methoden werden unter ihrer `_id` aus der JSON angelegt, sofern diese eine gültige, noch freie ObjectId ist, sonst unter einer neuen.
+  - Methoden, die in der JSON fehlen, werden nicht gelöscht, sondern samt Bewertungen mit `deleted: true` markiert und wiederhergestellt, sobald sie wieder in der JSON stehen. Markierte Methoden gelten in der API als nicht vorhanden.
+- Attribut `deleted` ist neu in jeder Methode, Datentyp `bool`.
+- Attribut `votes` ist neu in jeder Methode, Datentyp `list` von `{"username": str, "stars": int (1-5), "comment": str | null, "anonymous": bool, "created_at": datetime, "updated_at": datetime}`, höchstens eine Bewertung pro Person und Methode. Endpunkte `GET`/`POST`/`DELETE /methods/<id>/votes`. Bewertungen werden beim Löschen des Accounts entfernt und im Datenexport (`/userdata`, `method_votes`) ausgegeben.
+- Payload hat seine Daten in derselben Datenbank abgelegt, darunter die Methoden in der Collection `methods` (camelCase-Schlüssel, eigene `_id`s). Migration (idempotent, einmalig **vor** dem ersten Start des Backends mit den Methoden): `docker exec backend python3 -m migrations.drop_payload_collections`. Löscht alle Collections von Payload, damit sich nichts davon mit den Daten eines später ggf. wieder eingeführten Payload vermischt: die nur von Payload verwendeten (`payload-*`, `_<collection>_versions`) ohne Weiteres, `methods`, `users` und `media` nur, sofern sie ausschließlich Dokumente von Payload enthalten (mit `createdAt`, ohne `deleted`). Das Backend legt die Methoden beim nächsten Start aus der JSON unter deren `_id`s neu an.
+- Startet das Backend vor der Migration, übernimmt der Merge die Dokumente von Payload über den Titel (mit den `_id`s von Payload); die Migration lässt `methods` danach unangetastet, löscht aber die übrigen Collections von Payload.
+
+#### letzte Änderung
+14.12.26 09:59

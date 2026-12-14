@@ -4,6 +4,7 @@ from keycloak import KeycloakGetError
 
 from handlers.base_handler import BaseHandler, auth_needed
 from resources.mail_invitation import MailInvitation
+from resources.methods import Methods
 from resources.network.chat import Chat
 from resources.network.post import Posts
 from resources.network.profile import Profiles
@@ -87,6 +88,9 @@ class DataDownloadHandler(BaseHandler):
                 self.current_user.username
             )
 
+            # votes on methods
+            method_votes = Methods(db).get_votes_of_user(self.current_user.username)
+
             data = {
                 "user_data": keycloak_info,
                 "profile_data": profile_data,
@@ -100,6 +104,7 @@ class DataDownloadHandler(BaseHandler):
                 "ve_plan_invitations": ve_plan_invitations,
                 "mail_invitations": mail_invitations,
                 "reports": reports,
+                "method_votes": method_votes,
             }
 
             self.set_status(200)

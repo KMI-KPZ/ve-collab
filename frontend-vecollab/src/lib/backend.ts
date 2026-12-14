@@ -35,6 +35,7 @@ import {
 } from '@/interfaces/material/materialInterfaces';
 import { IplansFilter } from '@/pages/plans';
 import { TeacherProfileAssessment } from '@/interfaces/profile/profileInterfaces';
+import { Method } from '@/interfaces/method/methodInterfaces';
 
 if (!process.env.NEXT_PUBLIC_BACKEND_BASE_URL) {
     throw new Error(`
@@ -1259,6 +1260,12 @@ export async function fetchImage(relativeUrl: string, accessToken?: string): Pro
 export async function fetchTaxonomy(): Promise<INode[]> {
     const data = await GETfetcher('/material_taxonomy', '', false);
     return data.taxonomy;
+}
+
+/** all methods, sorted by title */
+export async function fetchMethods(): Promise<Method[]> {
+    const data = await GETfetcher('/methods', '', false);
+    return data.methods;
 }
 
 export async function getTopLevelNodes(tax?: INode[]): Promise<ITopLevelNode[]> {

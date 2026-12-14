@@ -99,6 +99,9 @@ NAME_NOT_STR_ERROR = "name_not_str"
 TEXT_NOT_STR_ERROR = "text_not_str"
 USER_DOESNT_EXIST_ERROR = "user_doesnt_exist"
 
+METHOD_DOESNT_EXIST_ERROR = "method_doesnt_exist"
+INVALID_METHOD_VOTE_ERROR = "invalid_method_vote"
+
 # don't change, these values match with the ones in BaseHandler
 CURRENT_ADMIN = User(
     "test_admin", "aaaaaaaa-bbbb-0000-cccc-dddddddddddd", "test_admin@mail.de"
@@ -7818,6 +7821,298 @@ class TeacherProfileAssessmentHandlerTest(BaseApiTestCase):
         self.assertEqual(self.db.teacher_profile_assessments.count_documents({}), 0)
 
 
+class MethodHandlerTest(BaseApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+
+        self.method_id = ObjectId()
+        self.deleted_method_id = ObjectId()
+        self.db.methods.insert_many(
+            [
+                {
+                    "_id": self.method_id,
+                    "title": "Blitzlicht",
+                    "course_type": ["Seminar"],
+                    "deleted": False,
+                    "votes": [
+                        self.vote("someone_else", 5, comment="super", anonymous=True),
+                        self.vote("another_user", 2),
+                    ],
+                },
+                {
+                    "_id": self.deleted_method_id,
+                    "title": "Alte Methode",
+                    "deleted": True,
+                    "votes": [],
+                },
+            ]
+        )
+        self.votes_url = "/methods/{}/votes".format(self.method_id)
+
+    def tearDown(self) -> None:
+        self.db.methods.delete_many({})
+        options.test_user = False
+        super().tearDown()
+
+    @staticmethod
+    def vote(
+        username: str, stars: int, comment: str = None, anonymous: bool = False
+    ) -> dict:
+        return {
+            "username": username,
+            "stars": stars,
+            "comment": comment,
+            "anonymous": anonymous,
+            "created_at": datetime(2026, 1, 1),
+            "updated_at": datetime(2026, 1, 1),
+        }
+
+    def stored_usernames(self) -> List[str]:
+        return [
+            vote["username"]
+            for vote in self.db.methods.find_one({"_id": self.method_id})["votes"]
+        ]
+
+    def test_get_methods(self):
+        """
+        expect: the methods that are not deleted, with their content and the summary
+        of their votes, but without the votes themselves
+        """
+
+        response = self.base_checks("GET", "/methods", True, 200)
+
+        self.assertEqual(len(response["methods"]), 1)
+        method = response["methods"][0]
+        self.assertEqual(method["_id"], str(self.method_id))
+        self.assertEqual(method["title"], "Blitzlicht")
+        self.assertEqual(method["course_type"], ["Seminar"])
+        self.assertEqual(method["vote_count"], 2)
+        self.assertEqual(method["average_stars"], 3.5)
+        self.assertNotIn("votes", method)
+        self.assertNotIn("deleted", method)
+
+    def test_get_method(self):
+        """
+        expect: the method with the summary of its votes, but without the votes
+        """
+
+        response = self.base_checks(
+            "GET", "/methods/{}".format(self.method_id), True, 200
+        )
+
+        self.assertEqual(response["method"]["title"], "Blitzlicht")
+        self.assertEqual(response["method"]["vote_count"], 2)
+        self.assertEqual(response["method"]["average_stars"], 3.5)
+        self.assertNotIn("votes", response["method"])
+
+    def test_get_method_error_invalid_object_id(self):
+        """
+        expect: fail message because the method id is no valid ObjectId
+        """
+
+        response = self.base_checks("GET", "/methods/123", False, 400)
+        self.assertEqual(response["reason"], INVALID_OBJECT_ID)
+
+    def test_get_method_error_method_doesnt_exist(self):
+        """
+        expect: fail message because the method is unknown or deleted
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            response = self.base_checks(
+                "GET", "/methods/{}".format(method_id), False, 409
+            )
+            self.assertEqual(response["reason"], METHOD_DOESNT_EXIST_ERROR)
+
+    def test_get_votes(self):
+        """
+        expect: the votes on the method, anonymous ones of others without username
+        """
+
+        response = self.base_checks("GET", self.votes_url, True, 200)
+
+        votes = {vote["stars"]: vote for vote in response["votes"]}
+        self.assertEqual(len(votes), 2)
+        self.assertIsNone(votes[5]["username"])
+        self.assertEqual(votes[5]["comment"], "super")
+        self.assertTrue(votes[5]["anonymous"])
+        self.assertEqual(votes[2]["username"], "another_user")
+        self.assertFalse(votes[2]["anonymous"])
+
+    def test_get_votes_error_invalid_object_id(self):
+        """
+        expect: fail message because the method id is no valid ObjectId
+        """
+
+        response = self.base_checks("GET", "/methods/123/votes", False, 400)
+        self.assertEqual(response["reason"], INVALID_OBJECT_ID)
+
+    def test_get_votes_error_method_doesnt_exist(self):
+        """
+        expect: fail message because the method is unknown or deleted
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            response = self.base_checks(
+                "GET", "/methods/{}/votes".format(method_id), False, 409
+            )
+            self.assertEqual(response["reason"], METHOD_DOESNT_EXIST_ERROR)
+
+    def test_post_vote(self):
+        """
+        expect: the vote is saved in the name of the current user and returned with
+        the new summary, voting again replaces it
+        """
+
+        response = self.base_checks(
+            "POST",
+            self.votes_url,
+            True,
+            200,
+            body={"stars": 5, "comment": "gut", "anonymous": True},
+        )
+
+        self.assertEqual(response["vote"]["username"], CURRENT_ADMIN.username)
+        self.assertEqual(response["vote"]["stars"], 5)
+        self.assertEqual(response["vote"]["comment"], "gut")
+        self.assertTrue(response["vote"]["anonymous"])
+        self.assertIn("created_at", response["vote"])
+        self.assertEqual(response["vote_count"], 3)
+        self.assertEqual(response["average_stars"], 4)
+
+        response = self.base_checks(
+            "POST", self.votes_url, True, 200, body={"stars": 2}
+        )
+
+        self.assertIsNone(response["vote"]["comment"])
+        self.assertFalse(response["vote"]["anonymous"])
+        self.assertEqual(response["vote_count"], 3)
+        self.assertEqual(response["average_stars"], 3)
+        self.assertEqual(
+            self.stored_usernames(),
+            ["someone_else", "another_user", CURRENT_ADMIN.username],
+        )
+
+    def test_post_vote_user(self):
+        """
+        expect: the vote is saved in the name of the user
+        """
+
+        # explicitely switch to user mode for this test
+        options.test_admin = False
+        options.test_user = True
+
+        self.base_checks("POST", self.votes_url, True, 200, body={"stars": 4})
+
+        self.assertEqual(
+            self.stored_usernames(),
+            ["someone_else", "another_user", CURRENT_USER.username],
+        )
+
+    def test_post_vote_error_invalid_object_id(self):
+        """
+        expect: fail message because the method id is no valid ObjectId
+        """
+
+        response = self.base_checks(
+            "POST", "/methods/123/votes", False, 400, body={"stars": 4}
+        )
+        self.assertEqual(response["reason"], INVALID_OBJECT_ID)
+
+    def test_post_vote_error_no_json(self):
+        """
+        expect: fail message because the http body is no valid json
+        """
+
+        response = self.base_checks("POST", self.votes_url, False, 400, body="no json")
+        self.assertEqual(response["reason"], JSON_PARSING_ERROR)
+
+    def test_post_vote_error_missing_stars(self):
+        """
+        expect: fail message because the http body misses the stars
+        """
+
+        response = self.base_checks(
+            "POST", self.votes_url, False, 400, body={"comment": "gut"}
+        )
+        self.assertEqual(response["reason"], MISSING_KEY_HTTP_BODY_ERROR_SLUG + "stars")
+
+    def test_post_vote_error_invalid_vote(self):
+        """
+        expect: fail message and nothing saved, if the stars are no integer from 1-5,
+        the comment is no string or anonymous no bool
+        """
+
+        invalid_votes = [
+            {"stars": 0},
+            {"stars": 6},
+            {"stars": "4"},
+            {"stars": 4.5},
+            {"stars": True},
+            {"stars": 4, "comment": 1},
+            {"stars": 4, "anonymous": "yes"},
+        ]
+
+        for vote in invalid_votes:
+            response = self.base_checks("POST", self.votes_url, False, 400, body=vote)
+            self.assertEqual(response["reason"], INVALID_METHOD_VOTE_ERROR)
+
+        self.assertEqual(self.stored_usernames(), ["someone_else", "another_user"])
+
+    def test_post_vote_error_method_doesnt_exist(self):
+        """
+        expect: fail message because the method is unknown or deleted
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            response = self.base_checks(
+                "POST",
+                "/methods/{}/votes".format(method_id),
+                False,
+                409,
+                body={"stars": 4},
+            )
+            self.assertEqual(response["reason"], METHOD_DOESNT_EXIST_ERROR)
+
+    def test_delete_vote(self):
+        """
+        expect: the vote of the current user is deleted and the new summary returned,
+        deleting it again succeeds as well
+        """
+
+        self.db.methods.update_one(
+            {"_id": self.method_id},
+            {"$push": {"votes": self.vote(CURRENT_ADMIN.username, 4)}},
+        )
+
+        response = self.base_checks("DELETE", self.votes_url, True, 200)
+
+        self.assertEqual(response["vote_count"], 2)
+        self.assertEqual(response["average_stars"], 3.5)
+        self.assertEqual(self.stored_usernames(), ["someone_else", "another_user"])
+
+        self.base_checks("DELETE", self.votes_url, True, 200)
+
+    def test_delete_vote_error_invalid_object_id(self):
+        """
+        expect: fail message because the method id is no valid ObjectId
+        """
+
+        response = self.base_checks("DELETE", "/methods/123/votes", False, 400)
+        self.assertEqual(response["reason"], INVALID_OBJECT_ID)
+
+    def test_delete_vote_error_method_doesnt_exist(self):
+        """
+        expect: fail message because the method is unknown or deleted
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            response = self.base_checks(
+                "DELETE", "/methods/{}/votes".format(method_id), False, 409
+            )
+            self.assertEqual(response["reason"], METHOD_DOESNT_EXIST_ERROR)
+
+
 class SpaceFilesHandlerTest(BaseApiTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -15316,6 +15611,29 @@ class DataDownloadHandlerTest(BaseApiTestCase):
             }
         )
 
+        # votes on methods
+        self.db.methods.insert_one(
+            {
+                "_id": ObjectId(),
+                "title": "Blitzlicht",
+                "deleted": False,
+                "votes": [
+                    {
+                        "username": username,
+                        "stars": stars,
+                        "comment": None,
+                        "anonymous": True,
+                        "created_at": datetime.now(timezone.utc),
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                    for username, stars in [
+                        (CURRENT_ADMIN.username, 4),
+                        ("someone_else", 1),
+                    ]
+                ],
+            }
+        )
+
     def tearDown(self) -> None:
         # cleanup created collections
         self.db.chatrooms.delete_many({})
@@ -15327,6 +15645,7 @@ class DataDownloadHandlerTest(BaseApiTestCase):
         self.db.mail_invitations.delete_many({})
         self.db.reports.delete_many({})
         self.db.teacher_profile_assessments.delete_many({})
+        self.db.methods.delete_many({})
         return super().tearDown()
 
     def test_get_userdata(self):
@@ -15350,6 +15669,7 @@ class DataDownloadHandlerTest(BaseApiTestCase):
             "ve_plan_invitations",
             "mail_invitations",
             "reports",
+            "method_votes",
         ]:
             self.assertIn(key, response["data"])
 
@@ -15362,3 +15682,9 @@ class DataDownloadHandlerTest(BaseApiTestCase):
             response["data"]["teacher_profile_assessment"]["answers"],
             {"advise_others": 4},
         )
+        # only the user's own vote, even though it is anonymous
+        self.assertEqual(len(response["data"]["method_votes"]), 1)
+        self.assertEqual(
+            response["data"]["method_votes"][0]["method_title"], "Blitzlicht"
+        )
+        self.assertEqual(response["data"]["method_votes"][0]["stars"], 4)

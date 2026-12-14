@@ -26,8 +26,8 @@ function RangeDisplay({
     maxLabel,
     unit,
 }: {
-    min: number | null;
-    max: number | null;
+    min?: number | null;
+    max?: number | null;
     minLabel: string;
     maxLabel: string;
     unit: string;
@@ -64,20 +64,10 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
             </button>
 
             <div className="flex items-start gap-4 mb-4">
-                {method.thumbnail && (
-                    <img
-                        src={method.thumbnail}
-                        alt=""
-                        className="w-16 h-16 object-cover rounded flex-shrink-0"
-                        onError={(e) => {
-                            (e.target as HTMLImageElement).style.display = 'none';
-                        }}
-                    />
-                )}
                 <div>
                     <h2 className="text-xl font-bold text-gray-900">{method.title}</h2>
-                    {method.alternativeTitle && (
-                        <p className="text-sm text-gray-500">{method.alternativeTitle}</p>
+                    {method.alternative_title && (
+                        <p className="text-sm text-gray-500">{method.alternative_title}</p>
                     )}
                 </div>
             </div>
@@ -85,8 +75,8 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
             {/* Properties table */}
             <table className="w-full">
                 <tbody>
-                    {method.socialForm?.length > 0 && (
-                        <DetailRow label="Sozialform">{method.socialForm.join(', ')}</DetailRow>
+                    {method.social_form?.length > 0 && (
+                        <DetailRow label="Sozialform">{method.social_form.join(', ')}</DetailRow>
                     )}
                     {method.phase?.length > 0 && (
                         <DetailRow label="AVIVA-Phase(n)">
@@ -97,16 +87,16 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                             />
                         </DetailRow>
                     )}
-                    {method.subPhase?.length > 0 && (
+                    {method.sub_phase?.length > 0 && (
                         <DetailRow label="AVIVA-Unterphase(n)">
-                            {method.subPhase.join(', ')}
+                            {method.sub_phase.join(', ')}
                         </DetailRow>
                     )}
-                    {method.roomSpec?.length > 0 && (
+                    {method.room_spec?.length > 0 && (
                         <DetailRow label="IKAP-Phase(n)">
                             <PhaseNames
                                 names={IKAP_PHASES.filter((phase) =>
-                                    method.roomSpec.includes(phase)
+                                    method.room_spec.includes(phase)
                                 )}
                             />
                         </DetailRow>
@@ -114,25 +104,25 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                     {method.result && (
                         <DetailRow label="IKAP-Phase(n) (Kommentar)">{method.result}</DetailRow>
                     )}
-                    {method.courseType?.length > 0 && (
+                    {method.course_type?.length > 0 && (
                         <DetailRow label="Art der Veranstaltung">
-                            {method.courseType.join(', ')}
+                            {method.course_type.join(', ')}
                         </DetailRow>
                     )}
-                    {(method.participantsMin != null || method.participantsMax != null) && (
+                    {(method.participants_min != null || method.participants_max != null) && (
                         <DetailRow label="Gruppengröße">
                             <RangeDisplay
-                                min={method.participantsMin}
-                                max={method.participantsMax}
+                                min={method.participants_min}
+                                max={method.participants_max}
                                 minLabel=""
                                 maxLabel=""
                                 unit="Personen"
                             />
                         </DetailRow>
                     )}
-                    {method.participantsComment && (
+                    {method.participants_comment && (
                         <DetailRow label="Gruppengröße (Kommentar)">
-                            {method.participantsComment}
+                            {method.participants_comment}
                         </DetailRow>
                     )}
                     {method.proceeding && (
@@ -140,9 +130,9 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                             <p className="whitespace-pre-line">{method.proceeding}</p>
                         </DetailRow>
                     )}
-                    {method.phaseProceeding && (
+                    {method.phase_proceeding && (
                         <DetailRow label="Phasenspezifischer Ablauf">
-                            <p className="whitespace-pre-line">{method.phaseProceeding}</p>
+                            <p className="whitespace-pre-line">{method.phase_proceeding}</p>
                         </DetailRow>
                     )}
                     {method.seating && (
@@ -153,19 +143,19 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                     {method.material?.length > 0 && (
                         <DetailRow label="Lehrendenprofil">{method.material.join(', ')}</DetailRow>
                     )}
-                    {method.timeMin != null && (
+                    {method.time_min != null && (
                         <DetailRow label="Zeitaufwand">
                             <RangeDisplay
-                                min={method.timeMin}
-                                max={method.timeMax}
+                                min={method.time_min}
+                                max={method.time_max}
                                 minLabel=""
                                 maxLabel=""
                                 unit="Minuten"
                             />
                         </DetailRow>
                     )}
-                    {method.timeComment && (
-                        <DetailRow label="Zeitaufwand (Kommentar)">{method.timeComment}</DetailRow>
+                    {method.time_comment && (
+                        <DetailRow label="Zeitaufwand (Kommentar)">{method.time_comment}</DetailRow>
                     )}
                     {method.experiences && (
                         <DetailRow label="Erfahrungen">

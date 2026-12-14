@@ -30,29 +30,19 @@ export default function MethodList({ methods, selectedMethodId, onSelectMethod }
                 )}
                 {methods.map((method) => (
                     <li
-                        key={method.id}
-                        onClick={() => onSelectMethod(method.id)}
+                        key={method._id}
+                        onClick={() => onSelectMethod(method._id)}
                         className={`flex items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 transition-colors ${
-                            selectedMethodId === method.id
+                            selectedMethodId === method._id
                                 ? 'bg-ve-collab-blue-light border-l-4 border-ve-collab-blue'
                                 : ''
                         }`}
                     >
-                        {method.thumbnail && (
-                            <img
-                                src={method.thumbnail}
-                                alt=""
-                                className="w-10 h-10 object-cover rounded flex-shrink-0"
-                                onError={(e) => {
-                                    (e.target as HTMLImageElement).style.display = 'none';
-                                }}
-                            />
-                        )}
                         <div className="min-w-0 flex-1">
                             <div className="font-medium text-sm truncate">{method.title}</div>
-                            <StarRating rating={method.userRating ?? 0} />
+                            <StarRating rating={method.average_stars ?? 0} />
                         </div>
-                        <MdChevronRight className="text-gray-400 flex-shrink-0" size={20} />
+                        <MdChevronRight className="text-gray-400 shrink-0" size={20} />
                     </li>
                 ))}
             </ul>

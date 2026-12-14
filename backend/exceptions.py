@@ -221,6 +221,18 @@ class InvalidAssessmentAnswersError(Exception):
     pass
 
 
+class MethodDoesntExistError(Exception):
+    """there is no method with this _id, or it was deleted"""
+
+    pass
+
+
+class InvalidMethodVoteError(Exception):
+    """the stars, comment or anonymous flag of a vote on a method are invalid"""
+
+    pass
+
+
 class MbrAPIError(Exception):
     """any error related to the Mein Bildungsraum API"""
 

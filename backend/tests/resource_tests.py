@@ -1,5 +1,7 @@
 from bson import ObjectId
+from bson.errors import InvalidId
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import time
 from unittest import TestCase, mock
@@ -28,10 +30,12 @@ from exceptions import (
     FolderDepthExceededError,
     InvalidFileNameError,
     InvalidAssessmentAnswersError,
+    InvalidMethodVoteError,
     InvalidMoveTargetError,
     InvitationDoesntExistError,
     MaximumFilesExceededError,
     MessageDoesntExistError,
+    MethodDoesntExistError,
     MissingKeyError,
     NoReadAccessError,
     NoWriteAccessError,
@@ -57,10 +61,7 @@ from exceptions import (
 )
 import global_vars
 from main import make_app  # import, otherwise test mode will fail in the app
-from migrations.chat_message_files import migrate as migrate_chat_message_files
 from migrations.gridfs_content_type import migrate as migrate_gridfs_content_type
-from migrations.post_comments import migrate as migrate_post_comments
-from migrations.sanitize_post_texts import migrate as migrate_sanitize_post_texts
 from migrations.space_files import migrate as migrate_space_files
 from model import (
     Evaluation,
@@ -76,6 +77,7 @@ from model import (
 )
 from resources.elasticsearch_integration import ElasticsearchConnector
 from resources.mail_invitation import MailInvitation
+from resources.methods import MAX_COMMENT_LENGTH, Methods
 from resources.network.acl import ACL
 from resources.network.chat import Chat
 from resources.network.post import Posts
@@ -6618,6 +6620,757 @@ class TeacherProfileAssessmentResourceTest(BaseResourceTestCase):
 
         self.assertIsNone(manager.get_assessment("test_user"))
         self.assertIsNotNone(manager.get_assessment("other_user"))
+
+
+def method_vote(
+    username: str,
+    stars: int,
+    comment: str = None,
+    anonymous: bool = False,
+    updated_at: datetime = datetime(2026, 1, 1),
+) -> dict:
+    """
+    a vote on a method as it is stored in the db
+    """
+
+    return {
+        "username": username,
+        "stars": stars,
+        "comment": comment,
+        "anonymous": anonymous,
+        "created_at": datetime(2026, 1, 1),
+        "updated_at": updated_at,
+    }
+
+
+class MethodsMergeResourceTest(BaseResourceTestCase):
+    """
+    merging the methods of the json into the db
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.methods = Methods(self.db)
+
+    def tearDown(self) -> None:
+        self.db.methods.delete_many({})
+        super().tearDown()
+
+    def test_merge_inserts_new_methods(self):
+        """
+        expect: methods of the json are inserted with their content, under their _id
+        if it is a valid ObjectId, under a new one otherwise
+        """
+
+        json_id = ObjectId()
+
+        result = self.methods.merge_from_json(
+            [
+                {
+                    "_id": str(json_id),
+                    "title": "Blitzlicht",
+                    "phase": ["Auswerten"],
+                    "time_min": 5,
+                },
+                {"title": "Ohne Id"},
+                {"_id": "keine-object-id", "title": "Ungültige Id"},
+            ]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 3, "updated": 0, "restored": 0, "deleted": 0}
+        )
+        self.assertEqual(
+            self.db.methods.find_one({"_id": json_id}),
+            {
+                "_id": json_id,
+                "title": "Blitzlicht",
+                "phase": ["Auswerten"],
+                "time_min": 5,
+                "deleted": False,
+                "votes": [],
+            },
+        )
+        for title in ["Ohne Id", "Ungültige Id"]:
+            method = self.db.methods.find_one({"title": title})
+            self.assertIsInstance(method["_id"], ObjectId)
+            self.assertFalse(method["deleted"])
+            self.assertEqual(method["votes"], [])
+
+    def test_merge_inserts_extended_json_id(self):
+        """
+        expect: an _id in the extended json of an export from the db is understood
+        """
+
+        json_id = ObjectId()
+
+        self.methods.merge_from_json(
+            [{"_id": {"$oid": str(json_id)}, "title": "Export"}]
+        )
+
+        self.assertEqual(self.db.methods.find_one({"_id": json_id})["title"], "Export")
+
+    def test_merge_inserts_duplicate_id_once(self):
+        """
+        expect: if the json has the same new _id twice, the second method gets a new one
+        """
+
+        json_id = ObjectId()
+
+        result = self.methods.merge_from_json(
+            [
+                {"_id": str(json_id), "title": "Erste"},
+                {"_id": str(json_id), "title": "Zweite"},
+            ]
+        )
+
+        self.assertEqual(result["inserted"], 2)
+        self.assertEqual(self.db.methods.find_one({"_id": json_id})["title"], "Erste")
+        self.assertNotEqual(
+            self.db.methods.find_one({"title": "Zweite"})["_id"], json_id
+        )
+
+    def test_merge_updates_content_by_id(self):
+        """
+        expect: a method matched by _id gets the content of the json, keys the json no
+        longer has are removed, the votes are kept
+        """
+
+        method_id = ObjectId()
+        votes = [method_vote(CURRENT_USER.username, 4, comment="gut")]
+        self.db.methods.insert_one(
+            {
+                "_id": method_id,
+                "title": "Alter Titel",
+                "tips": "alt",
+                "links": "https://example.org",
+                "deleted": False,
+                "votes": votes,
+            }
+        )
+
+        result = self.methods.merge_from_json(
+            [{"_id": str(method_id), "title": "Neuer Titel", "tips": "neu"}]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 1, "restored": 0, "deleted": 0}
+        )
+        self.assertEqual(
+            self.db.methods.find_one({"_id": method_id}),
+            {
+                "_id": method_id,
+                "title": "Neuer Titel",
+                "tips": "neu",
+                "deleted": False,
+                "votes": votes,
+            },
+        )
+
+    def test_merge_updates_changed_types(self):
+        """
+        expect: a value whose type changed in the json is updated, even if Python
+        considers both equal (e.g. 1 and True)
+        """
+
+        method_id = ObjectId()
+        self.db.methods.insert_one(
+            {
+                "_id": method_id,
+                "title": "Blitzlicht",
+                "group_type": 1,
+                "deleted": False,
+                "votes": [],
+            }
+        )
+
+        result = self.methods.merge_from_json(
+            [{"_id": str(method_id), "title": "Blitzlicht", "group_type": True}]
+        )
+
+        self.assertEqual(result["updated"], 1)
+        self.assertIs(self.db.methods.find_one({"_id": method_id})["group_type"], True)
+
+    def test_merge_ignores_backend_managed_keys(self):
+        """
+        expect: votes, the deleted flag and the summary of the votes in the json (e.g.
+        because it was copied from the db or the API) never overwrite those in the db,
+        neither of stored nor of new methods
+        """
+
+        method_id = ObjectId()
+        new_id = ObjectId()
+        votes = [method_vote(CURRENT_USER.username, 4)]
+        self.db.methods.insert_one(
+            {"_id": method_id, "title": "Bewertet", "deleted": False, "votes": votes}
+        )
+        managed = {
+            "votes": [method_vote("someone_else", 1)],
+            "deleted": True,
+            "vote_count": 7,
+            "average_stars": 1.0,
+        }
+
+        self.methods.merge_from_json(
+            [
+                {"_id": str(method_id), "title": "Bewertet", **managed},
+                {"_id": str(new_id), "title": "Neu", **managed},
+            ]
+        )
+
+        self.assertEqual(
+            self.db.methods.find_one({"_id": method_id}),
+            {"_id": method_id, "title": "Bewertet", "deleted": False, "votes": votes},
+        )
+        self.assertEqual(
+            self.db.methods.find_one({"_id": new_id}),
+            {"_id": new_id, "title": "Neu", "deleted": False, "votes": []},
+        )
+
+    def test_merge_matches_by_title(self):
+        """
+        expect: methods of the json without a stored _id are matched by their title,
+        ignoring case and surplus whitespace, and keep their stored _id and votes
+        """
+
+        first_id = ObjectId()
+        second_id = ObjectId()
+        votes = [method_vote(CURRENT_USER.username, 4)]
+        self.db.methods.insert_many(
+            [
+                {
+                    "_id": first_id,
+                    "title": "Think Pair Share",
+                    "deleted": False,
+                    "votes": votes,
+                },
+                {
+                    "_id": second_id,
+                    "title": "Blitzlicht",
+                    "deleted": False,
+                    "votes": [],
+                },
+            ]
+        )
+
+        result = self.methods.merge_from_json(
+            [
+                {"title": "  think pair   share ", "tips": "zu zweit"},
+                {"_id": str(ObjectId()), "title": "Blitzlicht", "tips": "kurz"},
+            ]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 2, "restored": 0, "deleted": 0}
+        )
+        self.assertEqual(
+            self.db.methods.find_one({"_id": first_id}),
+            {
+                "_id": first_id,
+                "title": "  think pair   share ",
+                "tips": "zu zweit",
+                "deleted": False,
+                "votes": votes,
+            },
+        )
+        self.assertEqual(self.db.methods.find_one({"_id": second_id})["tips"], "kurz")
+        self.assertEqual(self.db.methods.count_documents({}), 2)
+
+    def test_merge_id_takes_precedence_over_title(self):
+        """
+        expect: a stored method matched by _id is not taken by the title of another
+        method of the json, regardless of their order. That one becomes a new method.
+        """
+
+        method_id = ObjectId()
+        votes = [method_vote(CURRENT_USER.username, 4)]
+        self.db.methods.insert_one(
+            {"_id": method_id, "title": "Blitzlicht", "deleted": False, "votes": votes}
+        )
+
+        result = self.methods.merge_from_json(
+            [
+                {"title": "Blitzlicht"},
+                {"_id": str(method_id), "title": "Blitzlicht (Variante)"},
+            ]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 1, "updated": 1, "restored": 0, "deleted": 0}
+        )
+        stored = self.db.methods.find_one({"_id": method_id})
+        self.assertEqual(stored["title"], "Blitzlicht (Variante)")
+        self.assertEqual(stored["votes"], votes)
+        new_method = self.db.methods.find_one({"title": "Blitzlicht"})
+        self.assertNotEqual(new_method["_id"], method_id)
+        self.assertEqual(new_method["votes"], [])
+
+    def test_merge_flags_missing_methods_as_deleted_and_restores_them(self):
+        """
+        expect: stored methods missing from the json are flagged as deleted with their
+        votes kept (and only counted once), and restored when they are back in the json
+        """
+
+        method_id = ObjectId()
+        votes = [method_vote(CURRENT_USER.username, 4)]
+        self.db.methods.insert_one(
+            {"_id": method_id, "title": "Blitzlicht", "deleted": False, "votes": votes}
+        )
+
+        result = self.methods.merge_from_json([{"title": "Andere Methode"}])
+
+        self.assertEqual(
+            result, {"inserted": 1, "updated": 0, "restored": 0, "deleted": 1}
+        )
+        stored = self.db.methods.find_one({"_id": method_id})
+        self.assertTrue(stored["deleted"])
+        self.assertEqual(stored["votes"], votes)
+
+        result = self.methods.merge_from_json([{"title": "Andere Methode"}])
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 0, "restored": 0, "deleted": 0}
+        )
+
+        result = self.methods.merge_from_json(
+            [{"title": "Andere Methode"}, {"title": "Blitzlicht"}]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 0, "restored": 1, "deleted": 0}
+        )
+        stored = self.db.methods.find_one({"_id": method_id})
+        self.assertFalse(stored["deleted"])
+        self.assertEqual(stored["votes"], votes)
+
+    def test_merge_idempotent(self):
+        """
+        expect: merging the same json again changes nothing
+        """
+
+        json_methods = [
+            {"_id": str(ObjectId()), "title": "Blitzlicht", "phase": ["Auswerten"]},
+            {"title": "Ohne Id", "tips": "t"},
+        ]
+        self.methods.merge_from_json(json_methods)
+        stored = list(self.db.methods.find().sort("_id", 1))
+
+        result = self.methods.merge_from_json(json_methods)
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 0, "restored": 0, "deleted": 0}
+        )
+        self.assertEqual(list(self.db.methods.find().sort("_id", 1)), stored)
+
+    def test_merge_skips_methods_without_title(self):
+        """
+        expect: entries of the json that are no object or have no title are skipped
+        """
+
+        result = self.methods.merge_from_json(
+            [
+                {"_id": str(ObjectId()), "tips": "ohne Titel"},
+                {"title": "   "},
+                {"title": 42},
+                "keine Methode",
+                {"title": "Blitzlicht"},
+            ]
+        )
+
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(
+            [method["title"] for method in self.db.methods.find()], ["Blitzlicht"]
+        )
+
+    def test_merge_takes_over_payload_methods(self):
+        """
+        expect: if the methods of the Payload CMS were not dropped before, they are
+        matched by title and turned into methods of the backend under their _id
+        """
+
+        payload_id = ObjectId()
+        self.db.methods.insert_one(
+            {
+                "_id": payload_id,
+                "title": "Blitzlicht",
+                "alternativeTitle": "Feedbackrunde",
+                "createdAt": datetime(2026, 10, 22),
+            }
+        )
+
+        result = self.methods.merge_from_json(
+            [
+                {
+                    "_id": str(ObjectId()),
+                    "title": "Blitzlicht",
+                    "alternative_title": "Feedbackrunde",
+                }
+            ]
+        )
+
+        self.assertEqual(
+            result, {"inserted": 0, "updated": 1, "restored": 0, "deleted": 0}
+        )
+        self.assertEqual(
+            self.db.methods.find_one({"_id": payload_id}),
+            {
+                "_id": payload_id,
+                "title": "Blitzlicht",
+                "alternative_title": "Feedbackrunde",
+                "deleted": False,
+            },
+        )
+        self.assertEqual(self.methods.get_methods()[0]["vote_count"], 0)
+
+
+class MethodsResourceTest(BaseResourceTestCase):
+    """
+    reading the methods and voting on them
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+
+        self.methods = Methods(self.db)
+        self.method_id = ObjectId()
+        self.other_method_id = ObjectId()
+        self.deleted_method_id = ObjectId()
+        self.db.methods.insert_many(
+            [
+                {
+                    "_id": self.method_id,
+                    "title": "Blitzlicht",
+                    "phase": ["Auswerten"],
+                    "deleted": False,
+                    "votes": [
+                        method_vote(
+                            "someone_else",
+                            5,
+                            anonymous=True,
+                            updated_at=datetime(2026, 1, 2),
+                        ),
+                        method_vote(
+                            "another_user",
+                            2,
+                            comment="naja",
+                            updated_at=datetime(2026, 1, 3),
+                        ),
+                    ],
+                },
+                {
+                    "_id": self.other_method_id,
+                    "title": "Ämterlotterie",
+                    "deleted": False,
+                    "votes": [],
+                },
+                {
+                    "_id": self.deleted_method_id,
+                    "title": "Alte Methode",
+                    "deleted": True,
+                    "votes": [method_vote(CURRENT_USER.username, 1)],
+                },
+            ]
+        )
+
+    def tearDown(self) -> None:
+        self.db.methods.delete_many({})
+        super().tearDown()
+
+    def test_get_methods(self):
+        """
+        expect: the methods that are not deleted, sorted by title (umlauts as in
+        German), with the summary of their votes instead of the votes
+        """
+
+        methods = self.methods.get_methods()
+
+        self.assertEqual(
+            [method["_id"] for method in methods],
+            [self.other_method_id, self.method_id],
+        )
+        self.assertEqual(methods[0]["vote_count"], 0)
+        self.assertIsNone(methods[0]["average_stars"])
+        self.assertEqual(methods[1]["vote_count"], 2)
+        self.assertEqual(methods[1]["average_stars"], 3.5)
+        self.assertEqual(methods[1]["phase"], ["Auswerten"])
+        for method in methods:
+            self.assertNotIn("votes", method)
+            self.assertNotIn("deleted", method)
+
+    def test_get_method(self):
+        """
+        expect: the method with the summary of its votes instead of the votes
+        """
+
+        method = self.methods.get_method(str(self.method_id))
+
+        self.assertEqual(method["title"], "Blitzlicht")
+        self.assertEqual(method["vote_count"], 2)
+        self.assertEqual(method["average_stars"], 3.5)
+        self.assertNotIn("votes", method)
+
+    def test_get_method_error_method_doesnt_exist(self):
+        """
+        expect: MethodDoesntExistError is raised for unknown and deleted methods
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            self.assertRaises(
+                MethodDoesntExistError, self.methods.get_method, method_id
+            )
+
+    def test_get_votes(self):
+        """
+        expect: the votes, the most recently updated first, without the username of
+        anonymous votes except for the user's own one
+        """
+
+        self.db.methods.update_one(
+            {"_id": self.method_id},
+            {
+                "$push": {
+                    "votes": method_vote(
+                        CURRENT_USER.username,
+                        4,
+                        anonymous=True,
+                        updated_at=datetime(2026, 1, 4),
+                    )
+                }
+            },
+        )
+
+        votes = self.methods.get_votes(self.method_id, CURRENT_USER.username)
+
+        self.assertEqual(
+            [vote["username"] for vote in votes],
+            [CURRENT_USER.username, "another_user", None],
+        )
+        self.assertEqual([vote["stars"] for vote in votes], [4, 2, 5])
+        self.assertEqual(votes[1]["comment"], "naja")
+        self.assertTrue(votes[2]["anonymous"])
+
+    def test_get_votes_error_method_doesnt_exist(self):
+        """
+        expect: MethodDoesntExistError is raised for unknown and deleted methods
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            self.assertRaises(
+                MethodDoesntExistError,
+                self.methods.get_votes,
+                method_id,
+                CURRENT_USER.username,
+            )
+
+    def test_set_vote(self):
+        """
+        expect: the vote is added to the method, voting again replaces it while
+        keeping when it was created
+        """
+
+        vote = self.methods.set_vote(
+            self.other_method_id,
+            CURRENT_USER.username,
+            4,
+            comment="  hilfreich  ",
+            anonymous=True,
+        )
+
+        self.assertEqual(vote["username"], CURRENT_USER.username)
+        self.assertEqual(vote["stars"], 4)
+        self.assertEqual(vote["comment"], "hilfreich")
+        self.assertTrue(vote["anonymous"])
+        self.assertEqual(vote["created_at"], vote["updated_at"])
+
+        replaced = self.methods.set_vote(self.other_method_id, CURRENT_USER.username, 2)
+
+        self.assertEqual(replaced["stars"], 2)
+        self.assertIsNone(replaced["comment"])
+        self.assertFalse(replaced["anonymous"])
+        self.assertEqual(replaced["created_at"], vote["created_at"])
+        self.assertGreaterEqual(replaced["updated_at"], vote["updated_at"])
+        stored = self.db.methods.find_one({"_id": self.other_method_id})
+        self.assertEqual(stored["votes"], [replaced])
+
+    def test_set_vote_keeps_votes_of_others(self):
+        """
+        expect: the vote is added next to the votes of others, a blank comment is
+        stored as None
+        """
+
+        vote = self.methods.set_vote(
+            self.method_id, CURRENT_USER.username, 3, comment="   "
+        )
+
+        self.assertIsNone(vote["comment"])
+        stored = self.db.methods.find_one({"_id": self.method_id})
+        self.assertEqual(
+            [vote["username"] for vote in stored["votes"]],
+            ["someone_else", "another_user", CURRENT_USER.username],
+        )
+        self.assertAlmostEqual(
+            self.methods.get_method(self.method_id)["average_stars"], 10 / 3
+        )
+
+    def test_set_vote_error_invalid_vote(self):
+        """
+        expect: InvalidMethodVoteError is raised and nothing is saved, if the stars are
+        no integer from 1-5, the comment no string or too long, or anonymous no bool
+        """
+
+        invalid_votes = [
+            {"stars": 0},
+            {"stars": 6},
+            {"stars": "3"},
+            {"stars": 3.5},
+            {"stars": True},
+            {"stars": None},
+            {"stars": 3, "comment": 42},
+            {"stars": 3, "comment": "x" * (MAX_COMMENT_LENGTH + 1)},
+            {"stars": 3, "anonymous": "yes"},
+            {"stars": 3, "anonymous": None},
+        ]
+
+        for vote in invalid_votes:
+            self.assertRaises(
+                InvalidMethodVoteError,
+                self.methods.set_vote,
+                self.other_method_id,
+                CURRENT_USER.username,
+                **vote,
+            )
+
+        self.assertEqual(
+            self.db.methods.find_one({"_id": self.other_method_id})["votes"], []
+        )
+
+    def test_set_vote_error_method_doesnt_exist(self):
+        """
+        expect: MethodDoesntExistError is raised for unknown and deleted methods,
+        the vote on the deleted method stays as it is
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            self.assertRaises(
+                MethodDoesntExistError,
+                self.methods.set_vote,
+                method_id,
+                CURRENT_USER.username,
+                3,
+            )
+
+        stored = self.db.methods.find_one({"_id": self.deleted_method_id})
+        self.assertEqual(stored["votes"], [method_vote(CURRENT_USER.username, 1)])
+
+    def test_delete_vote(self):
+        """
+        expect: the vote of the user is deleted, the votes of others are kept.
+        Deleting it again reports that there was none.
+        """
+
+        self.methods.set_vote(self.method_id, CURRENT_USER.username, 3)
+
+        self.assertTrue(self.methods.delete_vote(self.method_id, CURRENT_USER.username))
+
+        stored = self.db.methods.find_one({"_id": self.method_id})
+        self.assertEqual(
+            [vote["username"] for vote in stored["votes"]],
+            ["someone_else", "another_user"],
+        )
+        self.assertFalse(
+            self.methods.delete_vote(self.method_id, CURRENT_USER.username)
+        )
+
+    def test_delete_vote_error_method_doesnt_exist(self):
+        """
+        expect: MethodDoesntExistError is raised for unknown and deleted methods
+        """
+
+        for method_id in [ObjectId(), self.deleted_method_id]:
+            self.assertRaises(
+                MethodDoesntExistError,
+                self.methods.delete_vote,
+                method_id,
+                CURRENT_USER.username,
+            )
+
+    def test_get_votes_of_user(self):
+        """
+        expect: the votes of the user on all methods, deleted ones included, each
+        with the method it belongs to
+        """
+
+        self.methods.set_vote(self.method_id, CURRENT_USER.username, 3, comment="ok")
+
+        votes = sorted(
+            self.methods.get_votes_of_user(CURRENT_USER.username),
+            key=lambda vote: vote["stars"],
+        )
+
+        self.assertEqual(
+            [
+                (vote["method_id"], vote["method_title"], vote["stars"])
+                for vote in votes
+            ],
+            [
+                (self.deleted_method_id, "Alte Methode", 1),
+                (self.method_id, "Blitzlicht", 3),
+            ],
+        )
+        self.assertEqual(votes[1]["comment"], "ok")
+        self.assertEqual(self.methods.get_votes_of_user("nobody"), [])
+
+    def test_delete_votes_of_user(self):
+        """
+        expect: all votes of the user are deleted, deleted methods included, the votes
+        of others are kept
+        """
+
+        self.methods.set_vote(self.method_id, CURRENT_USER.username, 3)
+
+        self.methods.delete_votes_of_user(CURRENT_USER.username)
+
+        self.assertEqual(
+            self.db.methods.count_documents({"votes.username": CURRENT_USER.username}),
+            0,
+        )
+        self.assertEqual(
+            len(self.db.methods.find_one({"_id": self.method_id})["votes"]), 2
+        )
+
+
+class ParseObjectIdTest(TestCase):
+    """
+    parsing the representations of an ObjectId with `util.parse_object_id()`
+    """
+
+    def test_parse_object_id(self):
+        """
+        expect: an ObjectId from its hex string, from its extended json and from
+        itself
+        """
+
+        object_id = ObjectId()
+
+        self.assertEqual(util.parse_object_id(str(object_id)), object_id)
+        self.assertEqual(util.parse_object_id({"$oid": str(object_id)}), object_id)
+        self.assertIs(util.parse_object_id(object_id), object_id)
+
+    def test_parse_object_id_error_invalid_id(self):
+        """
+        expect: InvalidId is raised for strings that are no ObjectId
+        """
+
+        for obj_id in ["", "123", "kein-object-id", {"$oid": "123"}]:
+            self.assertRaises(InvalidId, util.parse_object_id, obj_id)
+
+    def test_parse_object_id_error_invalid_type(self):
+        """
+        expect: TypeError is raised for anything else, including other objects
+        """
+
+        for obj_id in [None, 123, [], {}, {"$oid": 123}, {"$oid": "x", "other": 1}]:
+            self.assertRaises(TypeError, util.parse_object_id, obj_id)
 
 
 class SanitizeHtmlTest(TestCase):

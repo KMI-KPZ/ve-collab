@@ -33,6 +33,7 @@ from handlers.material_taxonomy import (
     MBRTestHandler,
     MaterialTaxonomyHandler,
 )
+from handlers.methods import MethodHandler, MethodVoteHandler
 from handlers.network.chat import RoomHandler
 from handlers.network.follow import FollowHandler
 from handlers.network.notifications import NotificationHandler
@@ -49,6 +50,7 @@ from handlers.network.teacher_profile_assessment import TeacherProfileAssessment
 from handlers.network.timeline import *
 from handlers.network.user import *
 from resources.elasticsearch_integration import ElasticsearchConnector
+from resources.methods import Methods
 from resources.network.acl import ACL, cleanup_unused_rules
 from resources.network.profile import ProfileDoesntExistException, Profiles
 from resources.network.space import Spaces
@@ -127,6 +129,9 @@ def make_app(cookie_secret: str, debug: bool = False):
             (r"/profileinformation", ProfileInformationHandler),
             (r"/profile_snippets", BulkProfileSnippets),
             (r"/teacher_profile_assessment", TeacherProfileAssessmentHandler),
+            (r"/methods", MethodHandler),
+            (r"/methods/([^/]+)", MethodHandler),
+            (r"/methods/([^/]+)/votes", MethodVoteHandler),
             (r"/users/(.+)", UserHandler),
             (r"/role/(.+)", RoleHandler),
             (r"/global_acl/(.+)", GlobalACLHandler),
@@ -438,6 +443,46 @@ def load_default_good_practise_examples_if_exists() -> None:
                     )
 
 
+def merge_default_methods() -> None:
+    """
+    merge the methods from `assets/default_methods.json`
+    into the db (see `Methods.merge_from_json()`). If the file is
+    missing or broken, the stored methods are left as they are.
+    """
+
+    if not os.path.isfile("assets/default_methods.json"):
+        logger.warning(
+            "tried to load default methods from assets folder, but no file found"
+        )
+        return
+
+    try:
+        with open("assets/default_methods.json", "r", encoding="utf-8") as f:
+            json_methods = json.load(f)["methods"]
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        logger.error(
+            "could not read the default methods from the assets folder, they were not merged: {}".format(
+                repr(e)
+            )
+        )
+        return
+
+    if not isinstance(json_methods, list):
+        logger.error(
+            "the default methods in the assets folder are no list, they were not merged"
+        )
+        return
+
+    with util.get_mongodb() as db:
+        result = Methods(db).merge_from_json(json_methods)
+
+    logger.info(
+        "Merged default methods from assets folder: {inserted} inserted, {updated} updated, {restored} restored, {deleted} flagged as deleted".format(
+            **result
+        )
+    )
+
+
 def set_global_vars() -> None:
     """
     setup global_vars from env properties
@@ -708,6 +753,9 @@ def main():
 
     # load those good practise examples that dont already exist
     load_default_good_practise_examples_if_exists()
+
+    # merge the content of the methods from the json
+    merge_default_methods()
 
     # write tornado access log to separate logfile
     hook_tornado_access_log()

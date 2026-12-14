@@ -4,7 +4,6 @@ import { GetServerSidePropsContext, InferGetServerSidePropsType } from 'next';
 import { serverSideTranslations } from 'next-i18next/serverSideTranslations';
 import { MdFilterList, MdSearch } from 'react-icons/md';
 import { Method } from '@/interfaces/method/methodInterfaces';
-import { getAllMethods } from '@/lib/cmsApi';
 import MethodSidebar, {
     MethodFilters,
     TEACHER_PROFILE_DIMENSIONS,
@@ -15,7 +14,7 @@ import MethodList from '@/components/methods/MethodList';
 import MethodDetail from '@/components/methods/MethodDetail';
 import CustomHead from '@/components/metaData/CustomHead';
 import { useSession } from 'next-auth/react';
-import { useGetTeacherProfileAssessment } from '@/lib/backend';
+import { fetchMethods, useGetTeacherProfileAssessment } from '@/lib/backend';
 import { getTeacherProfileScores } from '@/components/methods/teacherProfileAssessment';
 
 // allowing the highest level means no restriction
@@ -77,24 +76,27 @@ function applyFilters(methods: Method[], filters: MethodFilters): Method[] {
         if (filters.searchQuery) {
             const q = filters.searchQuery.toLowerCase();
             const titleMatch = m.title?.toLowerCase().includes(q);
-            const altMatch = m.alternativeTitle?.toLowerCase().includes(q);
+            const altMatch = m.alternative_title?.toLowerCase().includes(q);
             if (!titleMatch && !altMatch) return false;
         }
 
         // checkbox filters: method must have at least one of the selected values
         if (
             filters.courseTypes.length > 0 &&
-            !m.courseType?.some((v) => filters.courseTypes.includes(v))
+            !m.course_type?.some((v) => filters.courseTypes.includes(v))
         )
             return false;
         if (
             filters.socialForms.length > 0 &&
-            !m.socialForm?.some((v) => filters.socialForms.includes(v))
+            !m.social_form?.some((v) => filters.socialForms.includes(v))
         )
             return false;
         if (filters.phases.length > 0 && !m.phase?.some((v) => filters.phases.includes(v)))
             return false;
-        if (filters.subPhases.length > 0 && !m.subPhase?.some((v) => filters.subPhases.includes(v)))
+        if (
+            filters.subPhases.length > 0 &&
+            !m.sub_phase?.some((v) => filters.subPhases.includes(v))
+        )
             return false;
         if (filters.materials.length > 0 && !m.material?.some((v) => filters.materials.includes(v)))
             return false;
@@ -104,15 +106,18 @@ function applyFilters(methods: Method[], filters: MethodFilters): Method[] {
             const level = getTeacherProfileLevel(m, dimension);
             if (level != null && level > filters.teacherProfileLevels[dimension]) return false;
         }
-        if (filters.roomSpecs.length > 0 && !m.roomSpec?.some((v) => filters.roomSpecs.includes(v)))
+        if (
+            filters.roomSpecs.length > 0 &&
+            !m.room_spec?.some((v) => filters.roomSpecs.includes(v))
+        )
             return false;
 
         // range filters
-        if (filters.maxParticipantsActive && m.participantsMin != null) {
-            if (m.participantsMin > filters.maxParticipants) return false;
+        if (filters.maxParticipantsActive && m.participants_min != null) {
+            if (m.participants_min > filters.maxParticipants) return false;
         }
         if (filters.maxTimeActive) {
-            const effectiveTime = m.timeMin ?? m.timeMax;
+            const effectiveTime = m.time_min ?? m.time_max;
             if (effectiveTime != null && effectiveTime > filters.maxTime) return false;
         }
 
@@ -149,17 +154,17 @@ export default function Methods({
     }, [queryMethodId]);
 
     const selectedMethod = useMemo(
-        () => allMethods.find((m) => m.id === selectedMethodId) ?? null,
+        () => allMethods.find((m) => m._id === selectedMethodId) ?? null,
         [allMethods, selectedMethodId]
     );
 
     // Extract available filter options from all methods
     const availableCourseTypes = useMemo(
-        () => collectUnique(allMethods, 'courseType'),
+        () => collectUnique(allMethods, 'course_type'),
         [allMethods]
     );
     const availableSocialForms = useMemo(
-        () => collectUnique(allMethods, 'socialForm'),
+        () => collectUnique(allMethods, 'social_form'),
         [allMethods]
     );
     // teacher profile levels are part of material, but get their own sliders
@@ -170,14 +175,14 @@ export default function Methods({
     const maxParticipantsRange = useMemo(() => {
         let max = 0;
         for (const m of allMethods) {
-            if (m.participantsMax != null && m.participantsMax > max) max = m.participantsMax;
+            if (m.participants_max != null && m.participants_max > max) max = m.participants_max;
         }
         return max || 200;
     }, [allMethods]);
     const maxTimeRange = useMemo(() => {
         let max = 0;
         for (const m of allMethods) {
-            if (m.timeMin != null && Number(m.timeMin) > max) max = Number(m.timeMin);
+            if (m.time_min != null && Number(m.time_min) > max) max = Number(m.time_min);
         }
         return max || 180;
     }, [allMethods]);
@@ -331,7 +336,7 @@ export default function Methods({
 }
 
 export async function getServerSideProps({ locale }: GetServerSidePropsContext) {
-    const allMethods = await getAllMethods();
+    const allMethods = await fetchMethods();
 
     return {
         props: {
