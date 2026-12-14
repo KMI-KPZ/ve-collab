@@ -3,7 +3,7 @@ import { useRouter } from 'next/router';
 import { GetServerSidePropsContext, InferGetServerSidePropsType } from 'next';
 import { serverSideTranslations } from 'next-i18next/serverSideTranslations';
 import { MdFilterList, MdSearch } from 'react-icons/md';
-import { Method } from '@/interfaces/method/methodInterfaces';
+import { Method, MethodVoteSummary } from '@/interfaces/method/methodInterfaces';
 import MethodSidebar, {
     MethodFilters,
     TEACHER_PROFILE_DIMENSIONS,
@@ -135,6 +135,12 @@ export default function Methods({
     const [filters, setFilters] = useState<MethodFilters>(defaultFilters);
     const [selectedMethodId, setSelectedMethodId] = useState<string | null>(queryMethodId);
     const [sidebarOpen, setSidebarOpen] = useState(false);
+    // the methods of the server side props, with their vote summaries updated when the user votes
+    const [methods, setMethods] = useState<Method[]>(allMethods);
+
+    useEffect(() => {
+        setMethods(allMethods);
+    }, [allMethods]);
 
     // logged in users see the result of their self-assessment on the teacher profile sliders
     const { data: session } = useSession();
@@ -154,40 +160,34 @@ export default function Methods({
     }, [queryMethodId]);
 
     const selectedMethod = useMemo(
-        () => allMethods.find((m) => m._id === selectedMethodId) ?? null,
-        [allMethods, selectedMethodId]
+        () => methods.find((m) => m._id === selectedMethodId) ?? null,
+        [methods, selectedMethodId]
     );
 
     // Extract available filter options from all methods
-    const availableCourseTypes = useMemo(
-        () => collectUnique(allMethods, 'course_type'),
-        [allMethods]
-    );
-    const availableSocialForms = useMemo(
-        () => collectUnique(allMethods, 'social_form'),
-        [allMethods]
-    );
+    const availableCourseTypes = useMemo(() => collectUnique(methods, 'course_type'), [methods]);
+    const availableSocialForms = useMemo(() => collectUnique(methods, 'social_form'), [methods]);
     // teacher profile levels are part of material, but get their own sliders
     const availableMaterials = useMemo(
-        () => collectUnique(allMethods, 'material').filter((v) => !isTeacherProfileMaterial(v)),
-        [allMethods]
+        () => collectUnique(methods, 'material').filter((v) => !isTeacherProfileMaterial(v)),
+        [methods]
     );
     const maxParticipantsRange = useMemo(() => {
         let max = 0;
-        for (const m of allMethods) {
+        for (const m of methods) {
             if (m.participants_max != null && m.participants_max > max) max = m.participants_max;
         }
         return max || 200;
-    }, [allMethods]);
+    }, [methods]);
     const maxTimeRange = useMemo(() => {
         let max = 0;
-        for (const m of allMethods) {
+        for (const m of methods) {
             if (m.time_min != null && Number(m.time_min) > max) max = Number(m.time_min);
         }
         return max || 180;
-    }, [allMethods]);
+    }, [methods]);
 
-    const filteredMethods = useMemo(() => applyFilters(allMethods, filters), [allMethods, filters]);
+    const filteredMethods = useMemo(() => applyFilters(methods, filters), [methods, filters]);
 
     const handleSelectMethod = (id: string) => {
         setSelectedMethodId(id);
@@ -196,6 +196,12 @@ export default function Methods({
 
     const handleBack = () => {
         setSelectedMethodId(null);
+    };
+
+    const handleVoteSummaryChange = (methodId: string, summary: MethodVoteSummary) => {
+        setMethods((previous) =>
+            previous.map((m) => (m._id === methodId ? { ...m, ...summary } : m))
+        );
     };
 
     return (
@@ -327,7 +333,11 @@ export default function Methods({
                             selectedMethodId ? 'block' : 'hidden md:block'
                         }`}
                     >
-                        <MethodDetail method={selectedMethod} onBack={handleBack} />
+                        <MethodDetail
+                            method={selectedMethod}
+                            onBack={handleBack}
+                            onVoteSummaryChange={handleVoteSummaryChange}
+                        />
                     </div>
                 </div>
             </div>
@@ -341,7 +351,7 @@ export async function getServerSideProps({ locale }: GetServerSidePropsContext) 
     return {
         props: {
             allMethods,
-            ...(await serverSideTranslations(locale ?? 'de', ['common'])),
+            ...(await serverSideTranslations(locale ?? 'de', ['common', 'community'])),
         },
     };
 }

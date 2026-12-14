@@ -7851,6 +7851,9 @@ class MethodHandlerTest(BaseApiTestCase):
 
     def tearDown(self) -> None:
         self.db.methods.delete_many({})
+        self.db.profiles.delete_many(
+            {"username": {"$in": ["another_user", "someone_else"]}}
+        )
         options.test_user = False
         super().tearDown()
 
@@ -7926,18 +7929,56 @@ class MethodHandlerTest(BaseApiTestCase):
 
     def test_get_votes(self):
         """
-        expect: the votes on the method, anonymous ones of others without username
+        expect: the votes on the method, named ones with the profile snippet of their
+        author, anonymous ones of others without username and author
         """
+
+        self.db.profiles.insert_many(
+            [
+                {
+                    "username": username,
+                    "first_name": first_name,
+                    "last_name": "Muster",
+                    "profile_pic": "default_profile_pic.jpg",
+                    "institutions": [],
+                    "chosen_institution_id": None,
+                    "chosen_achievement": None,
+                    "ve_ready": True,
+                }
+                for username, first_name in [
+                    ("another_user", "Anna"),
+                    ("someone_else", "Sven"),
+                ]
+            ]
+        )
 
         response = self.base_checks("GET", self.votes_url, True, 200)
 
         votes = {vote["stars"]: vote for vote in response["votes"]}
         self.assertEqual(len(votes), 2)
         self.assertIsNone(votes[5]["username"])
+        self.assertIsNone(votes[5]["author"])
         self.assertEqual(votes[5]["comment"], "super")
         self.assertTrue(votes[5]["anonymous"])
         self.assertEqual(votes[2]["username"], "another_user")
+        self.assertEqual(votes[2]["author"]["username"], "another_user")
+        self.assertEqual(votes[2]["author"]["first_name"], "Anna")
+        self.assertEqual(
+            votes[2]["author"]["profile_pic"], "default_profile_pic.jpg"
+        )
         self.assertFalse(votes[2]["anonymous"])
+        self.assertNotIn("Sven", json.dumps(response))
+
+    def test_get_votes_without_profile(self):
+        """
+        expect: a named vote of a user without profile has no author
+        """
+
+        response = self.base_checks("GET", self.votes_url, True, 200)
+
+        votes = {vote["stars"]: vote for vote in response["votes"]}
+        self.assertEqual(votes[2]["username"], "another_user")
+        self.assertIsNone(votes[2]["author"])
 
     def test_get_votes_error_invalid_object_id(self):
         """

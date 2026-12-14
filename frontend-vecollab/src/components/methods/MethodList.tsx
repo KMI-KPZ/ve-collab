@@ -1,17 +1,6 @@
 import { Method } from '@/interfaces/method/methodInterfaces';
 import { MdChevronRight } from 'react-icons/md';
-import { FaStar, FaRegStar } from 'react-icons/fa';
-
-function StarRating({ rating }: { rating: number }) {
-    const filled = Math.round(rating ?? 0);
-    return (
-        <div className="flex text-gray-400">
-            {[1, 2, 3, 4, 5].map((i) =>
-                i <= filled ? <FaStar key={i} size={12} /> : <FaRegStar key={i} size={12} />
-            )}
-        </div>
-    );
-}
+import { StarRating } from './StarRating';
 
 interface MethodListProps {
     methods: Method[];
@@ -40,7 +29,14 @@ export default function MethodList({ methods, selectedMethodId, onSelectMethod }
                     >
                         <div className="min-w-0 flex-1">
                             <div className="font-medium text-sm truncate">{method.title}</div>
-                            <StarRating rating={method.average_stars ?? 0} />
+                            <div className="flex items-center gap-1">
+                                <StarRating rating={method.average_stars ?? 0} />
+                                {method.vote_count > 0 && (
+                                    <span className="text-xs text-gray-500">
+                                        ({method.vote_count})
+                                    </span>
+                                )}
+                            </div>
                         </div>
                         <MdChevronRight className="text-gray-400 shrink-0" size={20} />
                     </li>

@@ -13,6 +13,7 @@ from error_reasons import (
 from exceptions import InvalidMethodVoteError, MethodDoesntExistError
 from handlers.base_handler import BaseHandler, auth_needed
 from resources.methods import Methods
+from resources.network.profile import Profiles
 import util
 
 
@@ -103,13 +104,22 @@ class MethodVoteHandler(BaseHandler):
         GET /methods/<method_id>/votes
             get the votes on a method, the most recently updated first. The
             username of anonymous votes is null, except for the current user's
-            own vote.
+            own vote. Votes with a username carry the profile snippet of the user
+            as their author (null if the user has no profile).
 
             returns:
                 200 OK
                 {"success": True,
                  "votes": [
                     {"username": "<str, null if anonymous and not your own>",
+                     "author": {"username": "<str>",
+                                "first_name": "<str>",
+                                "last_name": "<str>",
+                                "profile_pic": "<str>",
+                                "institution": "<str>",
+                                "chosen_achievement": {...} or null,
+                                "ve_ready": <bool>}
+                               or null (no username or no profile),
                      "stars": <int 1-5>,
                      "comment": "<str or null>",
                      "anonymous": <bool>,
@@ -147,6 +157,18 @@ class MethodVoteHandler(BaseHandler):
                 self.set_status(409)
                 self.write({"success": False, "reason": METHOD_DOESNT_EXIST})
                 return
+
+            # only the users whose username is visible get their profile snippet
+            usernames = list(
+                {vote["username"] for vote in votes if vote["username"] is not None}
+            )
+            profile_snippets = {
+                snippet["username"]: snippet
+                for snippet in Profiles(db).get_profile_snippets(usernames)
+            }
+
+        for vote in votes:
+            vote["author"] = profile_snippets.get(vote["username"])
 
         self.set_status(200)
         self.serialize_and_write({"success": True, "votes": votes})

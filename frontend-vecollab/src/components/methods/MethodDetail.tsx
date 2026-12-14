@@ -1,11 +1,15 @@
 import React from 'react';
-import { Method } from '@/interfaces/method/methodInterfaces';
+import { Method, MethodVoteSummary } from '@/interfaces/method/methodInterfaces';
 import { MdArrowBack } from 'react-icons/md';
 import { AVIVA_PHASES, IKAP_PHASES, PhaseNames } from './methodPhases';
+import MethodVotes from './MethodVotes';
+import { StarRating } from './StarRating';
 
 interface MethodDetailProps {
     method: Method | null;
     onBack: () => void;
+    /** the summary of the votes on a method changed because the user voted */
+    onVoteSummaryChange: (methodId: string, summary: MethodVoteSummary) => void;
 }
 
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -43,7 +47,27 @@ function RangeDisplay({
     );
 }
 
-export default function MethodDetail({ method, onBack }: MethodDetailProps) {
+/** the average stars and the number of votes */
+function VoteSummary({ vote_count, average_stars }: MethodVoteSummary) {
+    if (!vote_count || average_stars == null) {
+        return <p className="mt-1 text-sm text-gray-500">Noch keine Bewertungen</p>;
+    }
+
+    return (
+        <div className="mt-1 flex items-center gap-2 text-sm text-gray-600">
+            <StarRating rating={average_stars} size={16} />
+            <span>
+                {average_stars.toLocaleString('de-DE', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                })}{' '}
+                ({vote_count} {vote_count === 1 ? 'Bewertung' : 'Bewertungen'})
+            </span>
+        </div>
+    );
+}
+
+export default function MethodDetail({ method, onBack, onVoteSummaryChange }: MethodDetailProps) {
     if (!method) {
         return (
             <div className="flex items-center justify-center h-full text-gray-400 text-sm">
@@ -69,6 +93,10 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                     {method.alternative_title && (
                         <p className="text-sm text-gray-500">{method.alternative_title}</p>
                     )}
+                    <VoteSummary
+                        vote_count={method.vote_count}
+                        average_stars={method.average_stars}
+                    />
                 </div>
             </div>
 
@@ -194,6 +222,14 @@ export default function MethodDetail({ method, onBack }: MethodDetailProps) {
                     )}
                 </tbody>
             </table>
+
+            <div className="mt-8 pt-4 border-t border-gray-200">
+                <MethodVotes
+                    key={method._id}
+                    method={method}
+                    onSummaryChange={onVoteSummaryChange}
+                />
+            </div>
         </div>
     );
 }

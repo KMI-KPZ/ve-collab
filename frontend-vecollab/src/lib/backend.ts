@@ -35,7 +35,7 @@ import {
 } from '@/interfaces/material/materialInterfaces';
 import { IplansFilter } from '@/pages/plans';
 import { TeacherProfileAssessment } from '@/interfaces/profile/profileInterfaces';
-import { Method } from '@/interfaces/method/methodInterfaces';
+import { Method, MethodVote } from '@/interfaces/method/methodInterfaces';
 
 if (!process.env.NEXT_PUBLIC_BACKEND_BASE_URL) {
     throw new Error(`
@@ -1266,6 +1266,30 @@ export async function fetchTaxonomy(): Promise<INode[]> {
 export async function fetchMethods(): Promise<Method[]> {
     const data = await GETfetcher('/methods', '', false);
     return data.methods;
+}
+
+/** the votes on a method */
+export function useGetMethodVotes(
+    methodId: string,
+    accessToken?: string
+): {
+    data: MethodVote[];
+    isLoading: boolean;
+    error: any;
+    mutate: KeyedMutator<any>;
+} {
+    const { data, error, isLoading, mutate } = useSWR(
+        accessToken ? [`/methods/${methodId}/votes`, accessToken] : null,
+        ([url, token]) => GETfetcher(url, token),
+        swrConfig
+    );
+
+    return {
+        data: isLoading || error ? [] : data?.votes ?? [],
+        isLoading,
+        error,
+        mutate,
+    };
 }
 
 export async function getTopLevelNodes(tax?: INode[]): Promise<ITopLevelNode[]> {
